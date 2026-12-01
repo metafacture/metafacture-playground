@@ -66,7 +66,7 @@
     (or (empty? current-word)
         (.startsWith (.toLowerCase label) (.toLowerCase current-word)))))
 
-(defn- ->suggestion-item [item]
+(defn- ->suggestion-item [item range]
   (let [label (get* "label" item)
         detail (get* "detail" item)]
     #js {:label label
@@ -75,6 +75,7 @@
          :documentation (get* "documentation" item)
          :sortText (get* "sortText" item)
          :filterText label
+         :range range
          :kind (get* "kind" item)}))
 
 (defn register-completion-provider
@@ -102,6 +103,10 @@
                                         partial-word (if (< word-start column)
                                                        (.substring line-content word-start (- column 1))
                                                        "")
+                                        completion-range #js {:startLineNumber line-number
+                                                             :startColumn (inc word-start)
+                                                             :endLineNumber line-number
+                                                             :endColumn (.-column position)}
                                         result-promise (completion-handler position partial-word)]
                                     (.then result-promise
                                            (fn [completions]
@@ -111,7 +116,7 @@
                                                  (resolve #js {:suggestions #js []}))
                                                (let [suggestions (->> completions
                                                                       (filter #(begins-with-word? partial-word %))
-                                                                      (mapv ->suggestion-item)
+                                                                      (mapv #(->suggestion-item % completion-range))
                                                                       (clj->js))]
                                                  (resolve #js {:suggestions suggestions}))))
                                            (fn [err]
@@ -180,6 +185,39 @@
                                                (resolve nil)))
                                            (fn [err]
                                              (reject err)))))))}))]
+    #(.dispose disposable)))
+
+(defn register-semantic-tokens-provider
+  "Register an LSP semantic tokens provider with Monaco."
+  [^js monaco language-id token-types token-modifiers semantic-tokens-handler]
+  (let [disposable (.. monaco -languages
+                       (registerDocumentSemanticTokensProvider
+                        language-id
+                        #js {:getLegend (fn []
+                                          #js {:tokenTypes (clj->js token-types)
+                                               :tokenModifiers (clj->js token-modifiers)})
+                             :provideDocumentSemanticTokens
+                             (fn [_model _last-result-id _token]
+                               (js/Promise.
+                                (fn [resolve reject]
+                                  (let [result-promise (semantic-tokens-handler)]
+                                    (.then result-promise
+                                           (fn [semantic-tokens]
+                                             (if (nil? semantic-tokens)
+                                               (resolve #js {:data (js/Uint32Array. 0)})
+                                               (let [data (:data semantic-tokens)]
+                                                 (if (sequential? data)
+                                                   (let [result #js {:data (js/Uint32Array.
+                                                                            (clj->js data))}
+                                                         result-id (:resultId semantic-tokens)]
+                                                     (when result-id
+                                                       (aset result "resultId" result-id))
+                                                     (resolve result))
+                                                   (reject (js/Error.
+                                                            "Invalid semantic tokens response: expected data array"))))))
+                                           (fn [err]
+                                             (reject err)))))))
+                             :releaseDocumentSemanticTokens (fn [_result-id] nil)}))]
     #(.dispose disposable)))
 
 ;; ============================================================================

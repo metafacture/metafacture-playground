@@ -33,6 +33,7 @@
    :lang-id lang-id
    :editor-state editor-state
    :initialized false
+   :integration-registered false
    :doc-versions (lsp/create-document-version-tracker)
    :disposables []
    :supported-features #{}})
@@ -52,7 +53,9 @@
             response (<! response-ch)]
         (if (:error response)
           (throw (js/Error. (str "Initialize failed: " (:message response))))
-          (assoc client :initialized true)))
+          (assoc client
+                 :initialized true
+                 :server-capabilities (get-in response [:result :capabilities]))))
       (catch js/Error e
         (js/console.error "[Client] Initialization failed:" e)
         (throw e)))))
@@ -113,11 +116,9 @@
       (let [ws (:ws-connection client)
             completion-params (if (empty? partial-word)
                                 (lsp/completion-message uri line character)
-                                (lsp/completion-message uri line character partial-word 1))
-            ;;_ (js/console.log "[Client] Completion params being sent:" (clj->js completion-params))
+                                (lsp/completion-message uri line character partial-word 1)) 
             response-ch (.send ws "textDocument/completion" (clj->js completion-params))
             response (<! response-ch)]
-        ;;(js/console.log "[Client] Completion response:" (clj->js response))
         (if (:error response)
           (do
             (js/console.warn "[Client] Completion error:" (:message response))
@@ -152,6 +153,19 @@
         (js/console.log "[Client] Definition request failed:" e)
         nil))))
 
+(defn request-semantic-tokens
+  "Request full semantic tokens for a document."
+  [client uri]
+  (let [ws (:ws-connection client)
+        params (lsp/semantic-tokens-full-message uri)
+        response-ch (.send ws "textDocument/semanticTokens/full" (clj->js params))]
+    (.then (channel->promise response-ch)
+           (fn [response]
+             (if (:error response)
+               (js/Promise.reject
+                (js/Error. (str "Semantic tokens request failed: " (:message response))))
+               (:result response))))))
+
 ;; ============================================================================
 ;; Monaco Integration
 ;; ============================================================================
@@ -159,60 +173,81 @@
 (defn setup-editor-integration
   "Set up Monaco editor integration with language server."
   [client ^js monaco ^js editor uri]
-  (go
-    (try
-      (let [;; Set up content change listener
-            on-change-dispose
-            (monaco-int/on-content-change
-             editor
-             (fn [event full-text version]
-               (go (<! (change-document client uri full-text)))))
-            
-            ;; Register completion provider
-            completion-dispose
-            (monaco-int/register-completion-provider
-             monaco
-             (:lang-id client)
-             (fn [position partial-word] 
-               (let [lsp-pos (monaco-int/monaco-position->lsp position)
-                     response-ch (request-completion client uri (:line lsp-pos) (:character lsp-pos) partial-word)]
-                 ;;(js/console.log "[Client] Requested completion for:" lsp-pos "with partial-word:" partial-word)
-                 (channel->promise response-ch))))
-            
-            ;; Register hover provider
-            hover-dispose
-            (monaco-int/register-hover-provider
-             monaco
-             (:lang-id client)
-             (fn [position]
-               (let [lsp-pos (monaco-int/monaco-position->lsp position)
-                     response-ch (request-hover client uri (:line lsp-pos) (:character lsp-pos))]
-                 (channel->promise response-ch))))
-            
-            ;; Register definition provider
-            def-dispose
-            (monaco-int/register-definition-provider
-             monaco
-             (:lang-id client)
-             (fn [position]
-               (let [lsp-pos (monaco-int/monaco-position->lsp position)
-                     response-ch (request-definition client uri (:line lsp-pos) (:character lsp-pos))]
-                 (channel->promise response-ch))))
-            
-            disposables [on-change-dispose completion-dispose hover-dispose def-dispose]]
-        
-        (update client :disposables concat disposables))
-      (catch js/Error e
-        (js/console.error "[Client] Failed to set up editor integration:" e)
-        (js/console.error "[Client] Stack:" (.-stack e))
-        (throw e)))))
+  (if (:integration-registered client)
+    (go client)
+    (go
+      (try
+        (let [;; Set up content change listener
+              on-change-dispose
+              (monaco-int/on-content-change
+               editor
+               (fn [_ full-text _]
+                 (go (<! (change-document client uri full-text)))))
+
+              ;; Register completion provider
+              completion-dispose
+              (monaco-int/register-completion-provider
+               monaco
+               (:lang-id client)
+               (fn [position partial-word]
+                 (let [lsp-pos (monaco-int/monaco-position->lsp position)
+                       response-ch (request-completion client uri (:line lsp-pos) (:character lsp-pos) partial-word)]
+                   (channel->promise response-ch))))
+
+              ;; Only register hover when the server advertises support.
+              hover-dispose
+              (when (get-in client [:server-capabilities :hoverProvider])
+                (monaco-int/register-hover-provider
+                 monaco
+                 (:lang-id client)
+                 (fn [position]
+                   (let [lsp-pos (monaco-int/monaco-position->lsp position)
+                         response-ch (request-hover client uri (:line lsp-pos) (:character lsp-pos))]
+                     (channel->promise response-ch)))))
+
+              ;; Register definition provider
+              def-dispose
+              (monaco-int/register-definition-provider
+               monaco
+               (:lang-id client)
+               (fn [position]
+                 (let [lsp-pos (monaco-int/monaco-position->lsp position)
+                       response-ch (request-definition client uri (:line lsp-pos) (:character lsp-pos))]
+                   (channel->promise response-ch))))
+
+              semantic-token-provider (get-in client [:server-capabilities :semanticTokensProvider])
+              semantic-token-legend (:legend semantic-token-provider)
+
+              ;; Token indexes in semantic-token data refer to the server's advertised legend.
+              semantic-tokens-dispose
+              (when (and (seq (:tokenTypes semantic-token-legend))
+                         (some #{"comment"} (:tokenTypes semantic-token-legend)))
+                (monaco-int/register-semantic-tokens-provider
+                 monaco
+                 (:lang-id client)
+                 (:tokenTypes semantic-token-legend)
+                 (:tokenModifiers semantic-token-legend)
+                 (fn []
+                   (request-semantic-tokens client uri))))
+
+              disposables [on-change-dispose completion-dispose hover-dispose def-dispose
+                           semantic-tokens-dispose]]
+          (when-not semantic-tokens-dispose
+            (js/console.warn "[Client] Server did not advertise a semantic-token legend containing comment"))
+          (assoc client
+                 :integration-registered true
+                 :disposables (into (:disposables client) (filter some? disposables))))
+        (catch js/Error e
+          (js/console.error "[Client] Failed to set up editor integration:" e)
+          (js/console.error "[Client] Stack:" (.-stack e))
+          (throw e))))))
 ;; ============================================================================
 ;; Server Notifications (Push from Server)
 ;; ============================================================================
 
 (defn setup-notification-handlers
   "Set up handlers for server-initiated notifications."
-  [client ^js monaco ^js editor]
+  [_ ^js monaco ^js editor]
   (fn [notification]
     (let [method (:method notification)
           params (:params notification)]
@@ -241,12 +276,12 @@
       ;; Register the language with Monaco if not already registered
       (.. monaco -languages (register #js {:id language-id}))
       
-      (let [;; Create JSON-RPC connection
-            ws-connection (<! (jsonrpc/connect
-                               ws-url
-                               {:on-notification
-                                (fn [notif]
-                                  (js/console.log "[JSONRPC Notification]" (:method notif)))}))]
+      (let [;; Create JSON-RPC connection.
+            ws-connection (jsonrpc/connect
+                           ws-url
+                           {:on-notification
+                            (fn [notif]
+                              (js/console.log "[JSONRPC Notification]" (:method notif)))})]
         
         ;; Check if connection failed
         (if (and (map? ws-connection) (:error ws-connection))
@@ -261,17 +296,16 @@
                 client (create-client-state ws-connection language-id editor-state)
                 ;; Initialize server
                 client (<! (initialize-server client root-uri))
+                _ (.notify (:ws-connection client) "initialized" #js {})
                 ;; Set up notification handlers
                 notification-handler (setup-notification-handlers client monaco editor)
-                ;; Set up editor integration
-                client (<! (setup-editor-integration client monaco editor root-uri))
-                ;; Open the initial document
                 model (.getModel editor)
                 text (.getValue model)]
             ;; Update the WS connection's notification handler (it's a JS object, not a ClojureScript map)
             (aset ws-connection "on-notification" notification-handler)
             (<! (open-document client root-uri text))
-            client)))
+            ;; Register providers only after the server knows the document is open.
+            (<! (setup-editor-integration client monaco editor root-uri)))))
         (catch js/Error e
           (js/console.error "[Client] Failed to connect:" e)
           (throw e)))))
