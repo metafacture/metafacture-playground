@@ -80,7 +80,7 @@
          (is (false? (get-in db' [:db :editors :data :disabled?])))
          (is (true? (get-in db' [:db :editors :transformation :disabled?]))))))
 
-(defn test-fixtures
+(defn test-fixtures-examples
   []
   (re-frame/reg-event-fx
    ::test-fixtures
@@ -92,7 +92,7 @@
 (deftest load-example-test
   (testing "Test loading example"
     (rf-test/run-test-sync
-     (test-fixtures)
+     (test-fixtures-examples)
      (re-frame/dispatch [::test-fixtures])
      (re-frame/dispatch [::events/load-example example-name])
      (and (is (= @(re-frame/subscribe [::subs/editor-content :data])
@@ -190,36 +190,49 @@
            (is (nil? (get-in db'' [:links :api-call])))
            (is (nil? (get-in db'' [:links :workflow])))))))
 
+(defn test-fixtures-width
+  []
+  (re-frame/reg-event-fx
+   ::test-fixtures-width
+   (fn [cofx _]
+     (assoc cofx :db db/default-db))))
+
 (deftest update-widths-test
   (testing "Test updating the width of flux editor"
-    (let [long-flux-content "as-lines\n
+    (rf-test/run-test-sync
+     (test-fixtures-width)
+     (re-frame/dispatch [::test-fixtures-width])
+     (let [long-flux-content "as-lines\n
                              |decode-formeta\n
                              |fix\n
-                             |encode-xml (rootTag= \"collection25481354555465645645654\")"
-          db' (-> empty-db
-                  (events/update-width [:update-width :flux long-flux-content]))]
-      (and (is (= (get-in db' [:db :editors :flux :width]) 16))
-           (is (= (get-in db' [:db :editors :transformation :width]) 16))
-           (is (= (get-in db' [:db :editors :data :width]) 16))))
+                             |encode-xml (rootTag= \"collection25481354555465645645654\")"]
+       (re-frame/dispatch [::events/update-width :flux long-flux-content])
+       (and (is (= @(re-frame/subscribe [::subs/width :flux]) 16))
+            (is (= @(re-frame/subscribe [::subs/width :transformation]) 16))
+            (is (= @(re-frame/subscribe [::subs/width :data]) 16))))))
 
     (testing "Test updating the width of fix editor"
-      (let [long-fix-content "move_field(_id, id)\n
+      (rf-test/run-test-sync
+       (test-fixtures-width)
+       (re-frame/dispatch [::test-fixtures-width])
+       (let [long-fix-content "move_field(_id, id)\n
                               move_field(a,title)\n
                               move_field(b.n,authooooooooooooooooooooooooooooooooooor)\n
-                              /*vacuum()*/"
-            db' (-> empty-db
-                    (events/update-width [:update-width :fix long-fix-content]))]
-        (and (is (= (get-in db' [:db :editors :transformation :width]) 8))
-             (is (= (get-in db' [:db :editors :flux :width]) 8))
-             (is (= (get-in db' [:db :editors :data :width]) 16)))))
-    
-(testing "Test updating the width of transformation editor"
-  (let [long-transformation-content "as-lines\n
+                              /*vacuum()*/"]
+         (re-frame/dispatch [::events/update-width :fix long-fix-content])
+         (and (is (= @(re-frame/subscribe [::subs/width :transformation]) 8))
+              (is (= @(re-frame/subscribe [::subs/width :flux]) 8))
+              (is (= @(re-frame/subscribe [::subs/width :data]) 16))))))
+
+    (testing "Test updating the width of transformation editor"
+      (rf-test/run-test-sync
+       (test-fixtures-width)
+       (re-frame/dispatch [::test-fixtures-width])
+       (let [long-transformation-content "as-lines\n
                                      |decode-formeta\n
                                      |fix\n
-                                     |encode-xml (rootTag= \"collection25481354555465645656454\")"
-        db' (-> empty-db
-                (events/update-width [:update-width :flux long-transformation-content]))]
-    (and (is (= (get-in db' [:db :editors :transformation :width]) 16))
-         (is (= (get-in db' [:db :editors :flux :width]) 16))
-         (is (= (get-in db' [:db :editors :data :width]) 16)))))))
+                                     |encode-xml (rootTag= \"collection25481354555465645656454\")"]
+         (re-frame/dispatch [::events/update-width :transformation long-transformation-content])
+         (and (is (= @(re-frame/subscribe [::subs/width :transformation]) 16))
+              (is (= @(re-frame/subscribe [::subs/width :flux]) 16))
+              (is (= @(re-frame/subscribe [::subs/width :data]) 16)))))))
