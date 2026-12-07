@@ -84,7 +84,7 @@ mkdir ~/bin
 wget -O ~/bin/lein https://raw.githubusercontent.com/technomancy/leiningen/stable/bin/lein
 chmod a+x ~/bin/lein
 ```
-### Connect/Install and run Metafactute LSP (optional)
+### Connect/Install and run Metafacture LSP (optional)
 
  At the moment Metafacture provides a [language server for Metafacture Flux](https://github.com/metafacture/metafacture-lsp). This language server can be connected to the Metafacture Playground to provide autocompletion for Flux commands. Per default a flux language server is connected via `wss://metafacture.org/ls`.
  Follow the instructions of Metafacture LSP if you want to start a local running language server (default websocket `ws://localhost:8080/ls`).
